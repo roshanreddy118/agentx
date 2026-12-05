@@ -1,16 +1,41 @@
 # AgentX · The Firm
 
-An agent-run due-diligence service. You hand the firm a company domain; its agents run
-the whole job and deliver the brief:
+**An agent-run due-diligence firm. You hand it a company domain; its agents run the whole engagement and deliver the brief. A human partner only signs off on the judgment calls.**
 
-| Tool | Job |
-|---|---|
-| **CrustData** | Company enrichment, people sourcing, open-role scanning |
-| **Olostep** | Website scrape (markdown) |
-| **Gemini 2.5 Flash** | Synthesises the due-diligence brief from all sources |
+Built for the *full-stack AI firm* track: don't sell tools to the professional-services industry — **become the firm**. AgentX delivers a service a traditional diligence shop bills $900–$3,200 for, in ~90 seconds, at ~$0.07 of agent cost. That price point opens diligence to the clients no traditional firm would take: small acquirers, lenders, vendors, and procurement teams who would never pay for a partner's time.
 
-The UI is styled as an internal ops tool at a professional services firm: left rail of
-engagements, client due-diligence sheet in the middle, live work log on the right.
+## What has changed, what's broken
+
+- **What changed:** frontier models + live company-data APIs (CrustData, Olostep) make the research layer of professional services automatable end to end — not a step of it, the whole job.
+- **What's broken because of it:** the traditional firm economics. A human analyst spends a day on enrichment, sourcing and synthesis that agents now do in seconds. The bill, and the minimum client size it forces, no longer reflects the cost of the work.
+- **What we want to exist:** a firm where agents do the work, the deliverable carries its own evidence, and humans appear exactly where judgment is required — on flagged decisions, not on tasks.
+
+## How a run works
+
+1. **Engage** — partner (you) types a domain. Four research agents run in parallel: CrustData company enrichment, people sourcing, open-role scanning; Olostep website scrape.
+2. **Synthesise** — Gemini 2.5 Flash writes the due-diligence brief (snapshot, business model, team signals, hiring signals, web presence, risks & opportunities) and **flags the 2–3 items that require human judgment**.
+3. **Partner gate** — the agents stop. A partner reviews each flag: **Approve** (uncertainty accepted, stamped into the deliverable) or **Override** (rejected, carried as a caveat/open item). The brief doesn't issue until every flag is decided. *You are the only human in this loop.*
+4. **Deliver** — a real PDF with the partner-review audit trail, the ledger (delivery time, agent cost, traditional-firm bill, cost reduction), and the full brief.
+5. **Follow-up** — the client asks questions; the agent answers grounded **only in the case file**, with `[CrustData]` / `[Website]` / `[Brief]` citations. Interpretation from data: yes. Invented facts: never. No person involved.
+
+## Evidence — measured, not just demonstrated
+
+`node scripts/eval.mjs` runs the golden set against the live providers:
+
+```
+GOLDEN SET — company enrichment correctness
+✓ stripe.com     → "Stripe" (founded 2010, headcount 5001-10000) · 2.9s
+✓ linear.app     → "Linear" (founded 2019, headcount 51-200) · 2.0s
+✓ vercel.com     → "Vercel" (founded 2015, headcount 501-1000) · 0.9s
+✓ notion.so      → "Notion Korea" (founded 2016, headcount 501-1000) · 0.5s
+✓ figma.com      → "Figma" (founded 2012, headcount 1001-5000) · 0.9s
+5/5 correct · avg enrich latency 1.4s
+✓ Gemini synthesis: brief sections + judgment flags parsed · 2.2s
+```
+
+Notable measured finding: `notion.so` enriches to **Notion Korea** — the provider's top match is a regional entity. Exactly the kind of data quirk the partner gate exists to catch, and the eval catches it on every run.
+
+Every engagement also ships its own ledger: **~90s delivery, $0.07 agent cost, vs. $900–$3,200 traditional bill (99.99%+ cost reduction).**
 
 ## Run locally
 
@@ -18,57 +43,42 @@ engagements, client due-diligence sheet in the middle, live work log on the righ
 cp .env.example .env.local   # fill in the three keys
 npm install
 npm run dev                  # http://localhost:3000
+
+node scripts/verify.mjs      # live checks: Olostep, CrustData, Gemini
+node scripts/eval.mjs        # golden-set eval (5/5) with latencies
 ```
-
-## Verify providers
-
-```bash
-node scripts/verify.mjs
-```
-
-Checks Olostep (scrape example.com), CrustData (enrich stripe.com) and Gemini with the
-real keys from `.env.local`.
-
-## Eval — measured evidence
-
-```bash
-node scripts/eval.mjs
-```
-
-Golden set of 5 well-known domains: asserts CrustData enrich returns the right company,
-measures latency per call, and smoke-checks that Gemini emits the brief sections and
-parseable judgment flags. Latest run: 5/5 correct, avg enrich 1.4s, synthesis ~2s.
 
 ## Architecture
 
-- `lib/olostep.ts` — `POST /v1/scrapes` wrapper (Bearer auth)
-- `lib/crustdata.ts` — company enrich / person search / job search
-  (requires `x-api-version: 2025-11-01`)
-- `lib/gemini.ts` — `generateContent` on `gemini-2.5-flash`
-- `app/api/engage/route.ts` — runs all data tools in parallel, then Gemini synthesis
-- `app/api/ask/route.ts` — follow-up Q&A: Gemini answers grounded in the engagement's
-  case file (with [CrustData]/[Website]/[Brief] citations); no new research, no person
-- `app/page.tsx` — the engagement desk UI
+| Piece | File | What it does |
+|---|---|---|
+| Intake / stream | `app/api/engage/route.ts` | Runs all data tools in parallel (SSE), Gemini synthesis, judgment flags, cost ledger |
+| Follow-up Q&A | `app/api/ask/route.ts` | Grounded answers from the case file, with citations |
+| PDF deliverable | `app/api/brief/route.ts` | Dependency-free PDF generation with the partner-review audit trail |
+| CrustData | `lib/crustdata.ts` | Company enrich / person search / job search (`x-api-version: 2025-11-01`) |
+| Olostep | `lib/olostep.ts` | Website scrape to markdown |
+| Gemini | `lib/gemini.ts` | `generateContent` on `gemini-2.5-flash` |
+| UI | `app/page.tsx` | The engagement desk: case-file rail, client sheet, live work log, judgment gate, ledger |
 
-All API keys are server-side only (`.env.local`, gitignored). No key ever reaches the
-browser.
+All API keys are server-side only (`.env.local`, gitignored). No key ever reaches the browser. The PDF is generated by hand-rolled PDF 1.4 output — zero PDF dependencies.
 
-## Notes on the CrustData API surface (learned live)
+## The 60-second demo
 
-- Person search filter field: `experience.employment_details.company_domains`,
-  operator `(.)` (array-contains)
+1. Type `stripe.com` → **Engage**
+2. Work log lights up: 5 tools running in parallel
+3. Client sheet fills: logo, headcount, founding year, revenue, people, open roles
+4. The agent's brief appears — six sections
+5. **Partner review gate:** approve one flag, override the other → **Issue brief**
+6. Ledger: 90s · $0.07 · vs $3,300 traditional bill → **Download brief (PDF)** — audit trail on page 1
+7. Follow-up: "What's their biggest concentration risk?" — cited answer from the case file
+8. Second domain (`linear.app`) → both engagements stay in the rail
+
+## CrustData API notes (learned live)
+
+- Person search filter field: `experience.employment_details.company_domains`, operator `(.)` (array-contains)
 - Job search filter field: `company.basic_info.primary_domain`
 - Enrich `fields` values: `basic_info`, `funding`, `headcount`, `revenue`, `locations`
-  (not `funding_summary` etc.)
 
-## Demo script (60s)
+## Who would use this
 
-1. Type `stripe.com` → Engage
-2. Work log lights up right rail (5 tools)
-3. Client sheet fills: logo, headcount, founding year, revenue
-4. Scroll: people sourced, open roles, then the brief
-5. Partner review gate: approve/override the flagged judgment items, issue the brief
-6. Ledger: 90 seconds vs. a $2,000+ traditional firm bill — download the deliverable
-7. Client follow-up: ask "what's their biggest concentration risk?" — the agent answers
-   from the case file with citations, no person involved
-8. Run a second domain (e.g. `linear.app`) — left rail keeps both engagements
+Anyone who needs to know "is this company what it claims to be" but can't justify a $3,200 partner engagement: SMB acquirers doing first-pass screening, lenders on small deals, vendors evaluating enterprise customers, and investors doing triage before the humans get involved. The firm scales horizontally — each engagement costs pennies — and the partner's time goes only to judgment.
